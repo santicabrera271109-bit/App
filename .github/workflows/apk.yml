@@ -1,0 +1,44 @@
+name: Compilar APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Colocar archivos en la raíz
+        run: |
+          shopt -s nullglob
+          zips=(TeclaCut*.zip)
+          src=""
+          if [ ${#zips[@]} -gt 0 ]; then
+            unzip -oq "${zips[-1]}" -d /tmp/p
+            rm -rf TeclaCut "${zips[@]}"
+            src=/tmp/p/TeclaCut
+          elif [ -d TeclaCut ]; then
+            src=TeclaCut
+          fi
+          if [ -n "$src" ]; then
+            rm -rf "$src/.github"
+            cp -a "$src"/. .
+            rm -rf TeclaCut
+            git config user.name github-actions
+            git config user.email github-actions@users.noreply.github.com
+            git add -A
+            git commit -m "Proyecto en la raiz"
+            git push
+          fi
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+      - run: gradle assembleDebug --stacktrace
+      - run: gh release create "v${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk --title "Tecla Cut ${{ github.run_number }}" --notes "APK de prueba" --target "$(git rev-parse HEAD)"
+        env:
+          GH_TOKEN: ${{ github.token }}
