@@ -3,10 +3,11 @@ package com.teclacut
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
-import android.graphics.Color
 import android.text.SpannableString
-import android.text.style.AbsoluteSizeSpan
-import android.text.style.ForegroundColorSpan
+import android.text.style.*
+import android.graphics.Typeface
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.effect.*
@@ -24,9 +25,16 @@ fun Clip.toMediaItem(): MediaItem = MediaItem.Builder().setUri(uri)
     ).build()
 
 suspend fun export(context: Context, project: Project, onProgress: (Int) -> Unit) {
-    val common = buildList<Effect> {
+    val scale = project.resolution / 720f
+    val look = buildList<Effect> {
+        if (project.fps30) add(FrameDropEffect.createDefaultFrameDropEffect(30f))
+        add(ScaleAndRotateTransformation.Builder()
+            .setScale(if (project.flipH) -1f else 1f, if (project.flipV) -1f else 1f)
+            .setRotationDegrees(project.rotation.toFloat()).build())
+        if (project.zoom > 1f) { val z = 1f / project.zoom; add(Crop(-z, z, -z, z)) }
         add(Presentation.createForWidthAndHeight(
-            project.format.width, project.format.height, Presentation.LAYOUT_SCALE_TO_FIT))
+            (project.format.width * scale).toInt(), (project.format.height * scale).toInt(),
+            if (project.fill) Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP else Presentation.LAYOUT_SCALE_TO_FIT))
         when (project.look) {
             Look.NORMAL -> Unit
             Look.BW -> add(RgbFilter.createGrayscaleFilter())
@@ -34,34 +42,52 @@ suspend fun export(context: Context, project: Project, onProgress: (Int) -> Unit
             Look.CONTRAST -> add(Contrast(0.3f))
             Look.NEGATIVE -> add(RgbFilter.createInvertedFilter())
         }
-        if (project.title.isNotBlank()) {
-            val text = SpannableString(project.title)
-            text.setSpan(ForegroundColorSpan(Color.WHITE), 0, text.length, 0)
-            text.setSpan(AbsoluteSizeSpan(64), 0, text.length, 0)
-            add(OverlayEffect(ImmutableList.of<TextureOverlay>(TextOverlay.createStaticTextOverlay(text))))
-        }
+        add(Brightness(project.brightness))
+        add(Contrast(project.contrast))
+        add(HslAdjustment.Builder().adjustSaturation(project.saturation).adjustHue(project.hue).build())
+        val light = 1f + project.exposure
+        add(RgbAdjustment.Builder()
+            .setRedScale(light * (1f + project.warmth))
+            .setGreenScale(light * (1f + project.tint))
+            .setBlueScale(light * (1f - project.warmth)).build())
     }
-    val video = project.clips.map { clip ->
+    val video = project.clips.mapIndexed { index, clip ->
         val audio = mutableListOf<AudioProcessor>()
         val visual = mutableListOf<Effect>()
         if (clip.speed != 1f) {
             audio.add(SonicAudioProcessor().apply { setSpeed(clip.speed) })
             visual.add(SpeedChangeEffect(clip.speed))
         }
-        visual.addAll(common)
+        if (project.volume != 1f) audio.add(gain(project.volume))
+        visual.addAll(look)
+        if (project.fade && index == 0) visual.add(RgbMatrix { time, _ ->
+            val v = (time / 1_000_000f).coerceIn(0f, 1f)
+            floatArrayOf(v, 0f, 0f, 0f, 0f, v, 0f, 0f, 0f, 0f, v, 0f, 0f, 0f, 0f, 1f)
+        })
+        val text = when {
+            !project.autoTitle -> project.title
+            index == 0 && project.title.isNotBlank() -> project.title
+            else -> "Parte ${index + 1}"
+        }
+        if (text.isNotBlank()) visual.add(title(text, titleStyles[project.style], scale))
         EditedMediaItem.Builder(clip.toMediaItem()).setRemoveAudio(project.mute)
             .setEffects(Effects(audio, visual)).build()
     }
     val sequences = mutableListOf(EditedMediaItemSequence(video))
     project.music?.let {
-        val music = EditedMediaItem.Builder(MediaItem.fromUri(it)).setRemoveVideo(true).build()
+        val music = EditedMediaItem.Builder(MediaItem.fromUri(it)).setRemoveVideo(true)
+            .setEffects(Effects(listOf(gain(project.musicVolume)), emptyList())).build()
         sequences.add(EditedMediaItemSequence(listOf(music), true))
     }
     val composition = Composition.Builder(sequences).experimentalSetForceAudioTrack(true).build()
+    val encoder = DefaultEncoderFactory.Builder(context)
+    if (project.highQuality) encoder.setRequestedVideoEncoderSettings(
+        VideoEncoderSettings.Builder().setBitrate((10_000_000 * scale * scale).toInt()).build())
     val file = File(context.cacheDir, "export.mp4")
     val done = CompletableDeferred<Unit>()
     val transformer = Transformer.Builder(context)
-        .setVideoMimeType(MimeTypes.VIDEO_H264)
+        .setVideoMimeType(if (project.hevc) MimeTypes.VIDEO_H265 else MimeTypes.VIDEO_H264)
+        .setEncoderFactory(encoder.build())
         .setAudioMimeType(MimeTypes.AUDIO_AAC)
         .addListener(object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
@@ -96,4 +122,21 @@ private fun saveToGallery(context: Context, file: File): Uri {
     val uri = checkNotNull(resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values))
     resolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
     return uri
+}
+
+private fun gain(v: Float) = ChannelMixingAudioProcessor().apply {
+    putChannelMixingMatrix(ChannelMixingMatrix(1, 1, floatArrayOf(v)))
+    putChannelMixingMatrix(ChannelMixingMatrix(2, 2, floatArrayOf(v, 0f, 0f, v)))
+}
+
+private fun title(value: String, style: TitleStyle, scale: Float): OverlayEffect {
+    val text = SpannableString(value)
+    fun span(what: Any) = text.setSpan(what, 0, text.length, 0)
+    span(ForegroundColorSpan(style.color.toInt()))
+    if (style.back != 0L) span(BackgroundColorSpan(style.back.toInt()))
+    span(AbsoluteSizeSpan((style.size * scale).toInt()))
+    span(TypefaceSpan(style.font))
+    if (style.bold) span(StyleSpan(Typeface.BOLD))
+    val place = OverlaySettings.Builder().setBackgroundFrameAnchor(0f, style.y).build()
+    return OverlayEffect(ImmutableList.of<TextureOverlay>(TextOverlay.createStaticTextOverlay(text, place)))
 }

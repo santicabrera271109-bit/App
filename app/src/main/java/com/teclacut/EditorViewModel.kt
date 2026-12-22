@@ -18,13 +18,29 @@ enum class Look(val label: String) {
     NORMAL("Normal"), BW("B/N"), BRIGHT("Brillo"), CONTRAST("Contraste"), NEGATIVE("Negativo")
 }
 
+data class TitleStyle(val name: String, val color: Long, val back: Long, val size: Int,
+    val font: String, val bold: Boolean, val y: Float)
+
+val titleStyles = listOf(
+    TitleStyle("Cine", 0xFFFFFFFF, 0, 72, "serif", false, 0f),
+    TitleStyle("Impacto", 0xFFFFD600, 0, 96, "sans-serif-condensed", true, 0f),
+    TitleStyle("Noticia", 0xFFFFFFFF, 0xFFD32F2F, 52, "sans-serif", true, -0.7f),
+    TitleStyle("Subtítulo", 0xFFFFFFFF, 0xCC000000, 44, "sans-serif", false, -0.8f),
+    TitleStyle("Neón", 0xFF00FFD5, 0, 72, "monospace", true, 0.6f),
+    TitleStyle("Elegante", 0xFFF3D9A4, 0, 60, "cursive", false, -0.5f),
+    TitleStyle("Etiqueta", 0xFF111111, 0xFFFFFFFF, 48, "sans-serif-medium", true, 0.75f))
+
 data class Project(
-    val clips: List<Clip> = emptyList(),
-    val music: Uri? = null,
-    val mute: Boolean = false,
-    val look: Look = Look.NORMAL,
-    val title: String = "",
-    val format: Format = Format.VERTICAL
+    val clips: List<Clip> = emptyList(), val music: Uri? = null, val mute: Boolean = false,
+    val look: Look = Look.NORMAL, val title: String = "", val format: Format = Format.VERTICAL,
+    val style: Int = 0, val autoTitle: Boolean = false,
+    val brightness: Float = 0f, val contrast: Float = 0f, val saturation: Float = 0f, val hue: Float = 0f,
+    val warmth: Float = 0f, val tint: Float = 0f, val exposure: Float = 0f,
+    val zoom: Float = 1f, val rotation: Int = 0, val flipH: Boolean = false, val flipV: Boolean = false,
+    val fill: Boolean = false, val fade: Boolean = false,
+    val volume: Float = 1f, val musicVolume: Float = 0.6f,
+    val resolution: Int = 1080, val hevc: Boolean = false, val highQuality: Boolean = false,
+    val fps30: Boolean = false
 )
 
 class EditorViewModel(app: Application) : AndroidViewModel(app) {
